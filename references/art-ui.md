@@ -88,6 +88,20 @@ html, body { touch-action: manipulation; }        /* 绝不能写 none！ */
 - `t83_panel.py`：`Browser(844, 390, mobile=True)` → `openPanel('upgrades')` → 读 `#panelHost .ucards` 的 `getBoundingClientRect()`（必须 `height>100` 且在视口内、`scrollHeight > clientHeight` 才叫可滚）→ CDP `touch` 从卡片中部向上滑（`touchStart → touchMove×4 → touchEnd`）→ `scrollTop` 必须增加；`.m-tools`、`#hideMaxedM`、`#btnAutoM`、`.board-close` 的 rect 必须可见且不重叠；关掉面板后 `#btnBonusM`、`#btnProfM` 也测一遍。
 - 真机/无头手机档都要看：`mobile=True` 走 tier 1；`?q=0` 是软渲染兜底。
 
+### 6.4 安全区与手机 HUD 布局（真机反馈「上方空白太多 + 按钮挤在一起」后重排）
+
+- **根因**：真机 webview 的 `env(safe-area-inset-top)`≈45px（状态栏）会把所有 `top` 锚定的 HUD 整体推下去 45px，而 `bottom` 锚定的不动 → 左上按钮列（3×44px 竖排≈150px）与「下一大奖」徽章、快捷栏（曾是 `bottom:176px`）在 360css 高的横屏上互相碾压；面板 `height: calc(100dvh - 82px)` 没扣安全区，底边溢出约 23px 被裁；顶部空白 = 状态栏 45 + padding 6 + nav 40 + 空隙。
+- **规则 1：安全区变量化**。`style.css` 的 `:root` 定义 `--sat / --sab / --sal / --sar: env(safe-area-inset-*, 0px)`，全文只用 `var(--sat)` 等（替换掉散落各处的 `env()`，无头测试也能直接注入模拟安全区）。
+- **规则 2：手机 HUD 分带，三带互不进入**（`@media (pointer: coarse), (max-width: 860px)`）：
+  - 顶带（`top: calc(6px + var(--sat))` 起）：`.hud-top-left` 改 `flex-direction: row` 横排一行（覆盖桌面的竖排；`.hud-oval` 高 36、font 13），`.prize-chip` 移到按钮行正下方 `top: calc(48px + var(--sat))`；`.hud-top-right-m` 圆钮 40px、`.money-card` `top: calc(52px + var(--sat))`；中央 `.vault-pill` 收窄到 ≈168px（font 16），不能压到画面中央的机器牌；`.buff-row` `top: calc(42px + var(--sat))`，`.toast-layer` `top: calc(104px + var(--sat))`。
+  - 下带：`.joy-zone` 122px `left:14 / bottom:12`（+ 安全区），`.hotbar` 抬到摇杆正上方 `bottom: calc(136px + var(--sab))`、slot 44px；右下 `.m-actions` 跳 56 / 拾取 86；`.bag-pill` bottom 10、`.prompt-pill` bottom 78。**所有 bottom/top 锚定都要带 `var(--sab)` / `var(--sat)`**。
+  - 中带留给画面，不放常驻 HUD。
+- **规则 3：手机面板贴顶**：`.panel-overlay { padding: var(--sat) var(--sar) var(--sab) var(--sal); justify-content: flex-start }`；`.panel-nav` 改成胶囊页签条并 `margin-bottom: -15px` 压住 `.board` 上沿（选中页签黄底深字），手机上 `.board-plaque { display:none }`（否则黄色标题牌被压/裁）；`.board-close` 42px `top: -13`，`.utab` 48×38；`.panel-host { flex:1; min-height:0; align-items:stretch; padding:0 6px 2px }`，`.board { height:auto; min-height:0; max-height:none; padding:22px 9px 8px }` 被 flex 拉伸一路铺到屏幕底。`.board.bonus-board { align-self:flex-start; max-height:100% }`（福利内容短时不拉伸）。**注意后文还有一条旧的 `@media` 里写着 `max-height: calc(100dvh - 82px)`，要一起改掉，否则后者覆盖前者。**
+- **规则 4：专精面板**：`.prof-top { height:0 }`、`.prof-tip` 隐藏、`.points-pill` 绝对定位钉右上（top 12 / right 56，给关闭钮让位）、`.prof-tabs { margin-top:0 }`、`.prof-info { min-height:28px }`。
+- **实测（808×360，sat=45）**：HUD 全元素两两无重叠且在安全区内；页签条中心正好压在 board 上沿（Δ=0）；board y=62 / h=296（原约 113 起还被裁 23px），升级卡片区 179px、专精节点树 184px。740×320、844×390（刘海左右 47 / 底部 21）、915×412、桌面 1440×900 全过。
+- **验收脚本**：`t85_mobile_layout.py`（多机型 + 注入安全区：HUD 两两重叠审计、面板越界、页签贴合 Δ、触摸滑动）、`t86_mobile_touch.py`（真实触摸：点开始 → 按钮开面板 → 页签切专精 → 点节点学习 → 点卡升级 → 点 X 关闭 → 摇杆移动 → 按住拾取 → 暂停）。
+- **测试坑**：headless 下 CSS 动画（boardIn 等）不出帧不推进，量 rect 前必须 `document.getAnimations().forEach(a => a.finish())`，否则会量到「board 高 360 / y 37」这种起始缩放伪影；触摸动作按钮（拾取）按住时置的是 `touchUsing`，不是 `usingMouse`。
+
 ## 7. 商店素材的画面口径（与 `taptap-release.md` 配套）
 
 - 商店图/宣传片必须反映**真实画面**（tier 2 实机截图或 Remotion 里用同一套 art.js 贴图 + 同一套场景），不得过度美化、不得出现其他宣传文字（除游戏名）、不得出现游戏图标、不得出现实物手机、不得出现真人。
